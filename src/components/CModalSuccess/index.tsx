@@ -21,6 +21,7 @@ export type SuccessColor = 'black' | 'green';
 interface CModalSuccess {
   successLogoColor: SuccessColor;
   title: string;
+  message?: string;
   streamId?: string;
   from?: string;
   to?: string;
@@ -38,6 +39,7 @@ interface CModalSuccess {
 
 const CModalSuccess = ({
   title,
+  message,
   from,
   to,
   amount,
@@ -67,6 +69,7 @@ const CModalSuccess = ({
           <h1 className="text-[24px] font-medium mt-[24px] mb-4 tracking-wide text-center">
             {title}
           </h1>
+          {message && <p className="text-center text-midnightBlue">{message}</p>}
 
           {(streamId || from || to || amountStreamed) && (
             <CPageCard borderStatus="bordered" className="px-3 py-4 w-[80%] mt-6">

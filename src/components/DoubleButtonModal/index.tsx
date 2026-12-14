@@ -3,22 +3,17 @@ import { useRouter } from 'next/navigation';
 import CButton from 'src/components/CButton';
 
 interface DoubleButtonModalProps {
-  stream: { hash: string; id: number };
+  id: string;
   closeOnClick: () => void;
   buttonText: string;
   network: string;
 }
 
-const DoubleButtonModal = ({
-  closeOnClick,
-  stream,
-  buttonText,
-  network,
-}: DoubleButtonModalProps) => {
+const DoubleButtonModal = ({ closeOnClick, id, buttonText, network }: DoubleButtonModalProps) => {
   const router = useRouter();
 
   const handleClick = () => {
-    router.push(`/${network}/lockup/${stream.id}`);
+    router.push(`/${network}/lockup/${id}`);
   };
 
   return (

@@ -8,6 +8,7 @@ import useLoadStreams from 'src/hooks/useLoadStreams';
 import useFundTestnetAccount from 'src/hooks/useFundTestnetAccount';
 import ChangeNetworkModal from '../ChangeNetworkModal';
 import passPhraseToNetworkDetail from 'src/utils/passPhraseToNetworkDetail';
+import TransactionRecovery from './TransactionRecovery';
 
 const AppDataFetch = () => {
   const [shouldModalOpen, setShouldModalOpen] = useState(false);
@@ -26,6 +27,7 @@ const AppDataFetch = () => {
 
   return (
     <>
+      <TransactionRecovery account={address} />
       <CModal isOpen={shouldModalOpen} setIsOpen={setShouldModalOpen} isSticky width="396px">
         <ChangeNetworkModal />
       </CModal>

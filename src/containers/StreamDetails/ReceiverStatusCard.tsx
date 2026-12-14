@@ -1,8 +1,6 @@
 import { useState } from 'react';
-import { useBlux, useNetwork, useWriteContract } from '@bluxcc/react';
 
 import BN from 'src/utils/BN';
-import timeout from 'src/utils/timeout';
 import toast from 'src/components/CToast';
 import CButton from 'src/components/CButton';
 import formatUnits from 'src/utils/formatUnits';
@@ -12,7 +10,7 @@ import CProcessModal from 'src/components/CProcessModal';
 import CSummaryField from 'src/components/CSummaryField';
 import CModalSuccess from 'src/components/CModalSuccess';
 import { IResponseStream, OperationType } from 'src/models';
-import informWithdrawAPI from 'src/features/informWithdrawAPI';
+import useTrackedContract from 'src/hooks/useTrackedContract';
 import SingleButtonModal from 'src/components/SingleButtonModal';
 import calculateStreamAmounts from 'src/utils/calculateStreamAmount';
 import isStreamWithdrawable from 'src/features/isStreamWithdrawable';
@@ -28,6 +26,7 @@ interface ReceiverStatusCardProps {
   withdrawnAmount: bigint;
   decimalToken: number;
   operationType: OperationType;
+  networkPassphrase: string;
 }
 
 const ReceiverStatusCard = ({
@@ -36,18 +35,19 @@ const ReceiverStatusCard = ({
   withdrawnAmount,
   decimalToken,
   operationType,
+  networkPassphrase,
 }: ReceiverStatusCardProps) => {
-  const { user } = useBlux();
-  const networkPassphrase = useNetwork();
-  const { mutateAsync: writeContract, isPending } = useWriteContract<bigint>();
-  const address = user?.address ?? '';
+  const { writeContract, isWriting, pendingTransaction } = useTrackedContract(networkPassphrase);
   const withdrawn = formatUnits(stream.withdrawn, decimalToken);
 
   const [totalWithdrawnAmount, setTotalWithdrawnAmount] = useState(withdrawn);
-  const [txHash, setTxHash] = useState('');
+  const [confirmation, setConfirmation] = useState<{
+    hash: string;
+    hasAmount: boolean;
+    synced: boolean;
+  }>();
 
   const [approvalOpen, setIsApprovalOpen] = useState(false);
-  const [withdrawSuccessOpen, setIsWithdrawSuccessOpen] = useState(false);
 
   const currentNetwork = passPhraseToNetworkDetail(networkPassphrase);
 
@@ -63,45 +63,46 @@ const ReceiverStatusCard = ({
   ).receiverAmount.minus(totalWithdrawnAmount);
 
   const withdrawable = isStreamWithdrawable(stream);
+  const isPending = isWriting || Boolean(pendingTransaction('withdraw_lockup', stream.id));
 
   const handleWithdrawClick = async () => {
+    if (!withdrawable || isPending) return;
+    setIsApprovalOpen(true);
     try {
-      const transaction = await writeContract({
-        call: {
-          address: currentNetwork.contract,
-          fn: 'withdraw_lockup',
-          args: [stream.id, 0],
-        },
-        options: { network: networkPassphrase },
+      const result = await writeContract({
+        contractAddress: currentNetwork.contract,
+        fn: 'withdraw_lockup',
+        args: [BigInt(stream.id), 0],
+        lockupId: stream.id,
       });
-      const withdrawFinalize = await transaction.returnValue();
+      if (result?.status === 'failed') toast('error', 'Withdrawal failed on Stellar.');
+      if (result?.status === 'expired') toast('error', 'Withdrawal expired before confirmation.');
+      if (result?.status !== 'confirmed') return;
 
-      if (withdrawFinalize === null) {
-        throw new Error('The withdrawal did not return an amount');
+      const amount = result.returnValue;
+      if (typeof amount === 'bigint') {
+        setWithdrawnAmount(amount);
+        setTotalWithdrawnAmount((total) =>
+          new BN(formatUnits(amount.toString(), decimalToken)).plus(total).toString(),
+        );
       }
-
-      setTxHash(transaction.hash);
-
-      await timeout(100);
-      setIsWithdrawSuccessOpen(true);
-
-      informWithdrawAPI(stream.id, currentNetwork.network);
-      setWithdrawnAmount(withdrawFinalize);
-
-      setTotalWithdrawnAmount(
-        new BN(formatUnits(withdrawFinalize.toString(), decimalToken))
-          .plus(new BN(totalWithdrawnAmount))
-          .toString(),
+      setConfirmation({
+        hash: result.hash,
+        hasAmount: typeof amount === 'bigint',
+        synced: result.synced,
+      });
+    } catch (error) {
+      toast(
+        'error',
+        error instanceof Error ? error.message : 'Could not prepare or sign the withdrawal.',
       );
-    } catch (e) {
-      toast('error', 'Failed to sign the transaction');
-
-      return;
+    } finally {
+      setIsApprovalOpen(false);
     }
   };
 
   const handleModalButton = () => {
-    setIsWithdrawSuccessOpen(false);
+    setConfirmation(undefined);
   };
 
   const ReceiverStatusCardTitle = (
@@ -114,8 +115,9 @@ const ReceiverStatusCard = ({
         disabled={!withdrawable || isPending}
         svgLogo="withdraw"
         fill={!withdrawable ? '#9C9EA5' : '#3a21d4'}
-        className={`!px-3 !py-2 h-[40px] ${!withdrawable && '!text-softGray !border-softGray hover:!bg-transparent'
-          }`}
+        className={`!px-3 !py-2 h-[40px] ${
+          !withdrawable && '!text-softGray !border-softGray hover:!bg-transparent'
+        }`}
         onClick={handleWithdrawClick}
       />
     </div>
@@ -157,21 +159,24 @@ const ReceiverStatusCard = ({
       <CProcessModal
         isOpen={approvalOpen}
         setIsOpen={setIsApprovalOpen}
-        title={`Waiting for ${operationType} withdrawal....`}
+        title={`Waiting for ${operationType} withdrawal confirmation`}
       />
 
-      <CModalSuccess
-        tooltipTitle="withdraw"
-        tooltipDetails={`This is the amount withdrawn from the ${operationType}`}
-        successLogoColor="green"
-        explorerLink={explorersLink(networkPassphrase).toLowerCase() + '/transactions/' + txHash}
-        title="Token withdrawal successful"
-        amountTitle="Amount"
-        amount={withdrawAmount}
-        isOpen={withdrawSuccessOpen}
-        setIsOpen={setIsWithdrawSuccessOpen}
-        ButtonPart={ModalButton}
-      />
+      {confirmation && (
+        <CModalSuccess
+          tooltipTitle="withdraw"
+          tooltipDetails={`This is the amount withdrawn from the ${operationType}`}
+          successLogoColor="green"
+          explorerLink={`${explorersLink(networkPassphrase)}/transactions/${confirmation.hash}`}
+          title="Token withdrawal confirmed on Stellar"
+          message={confirmation.synced ? undefined : 'Fluxity is still syncing this withdrawal.'}
+          amountTitle="Amount"
+          amount={confirmation.hasAmount ? withdrawAmount : undefined}
+          isOpen
+          setIsOpen={handleModalButton}
+          ButtonPart={ModalButton}
+        />
+      )}
       <div className="fixed bottom-[80px] right-2 desktop:hidden md:hidden">
         <CButton
           variant="simple"
@@ -179,8 +184,9 @@ const ReceiverStatusCard = ({
           content="Withdraw"
           disabled={!withdrawable || isPending}
           logo={whiteWithdrawLogo}
-          className={`!px-6 !py-8 h-[40px] rounded-xl !text-[18px] font-medium tracking-wide !bg-royalBlue hover:!bg-darkPurple shadow-xl ${!withdrawable && '!text-softGray !border-softGray hover:!bg-transparent'
-            }`}
+          className={`!px-6 !py-8 h-[40px] rounded-xl !text-[18px] font-medium tracking-wide !bg-royalBlue hover:!bg-darkPurple shadow-xl ${
+            !withdrawable && '!text-softGray !border-softGray hover:!bg-transparent'
+          }`}
           onClick={handleWithdrawClick}
         />
       </div>

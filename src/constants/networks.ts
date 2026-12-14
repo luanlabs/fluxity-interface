@@ -13,7 +13,7 @@ export const Mainnet: StellarConfig = {
   contract: process.env.NEXT_PUBLIC_MAINNET_CONTRACT || '',
   networkUrl: process.env.NEXT_PUBLIC_MAINNET_HORIZONURL || 'https://horizon.stellar.org',
   networkPassphrase: 'Public Global Stellar Network ; September 2015',
-  sorobanRpcUrl: process.env.NEXT_PUBLIC_MAINNET_SOROBAN_RPCURL || '',
+  sorobanRpcUrl: process.env.NEXT_PUBLIC_MAINNET_SOROBAN_RPCURL || 'https://mainnet.sorobanrpc.com',
 };
 
 export const Testnet: StellarConfig = {

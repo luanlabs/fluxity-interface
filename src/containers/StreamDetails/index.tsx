@@ -211,6 +211,7 @@ const StreamDetails = ({ id, network }: StreamDetailsProps) => {
             isOpenCancelModal={isOpenCancelModal}
             operationType={operationType}
             isVesting={data.is_vesting}
+            networkPassphrase={networkPassphrase}
           />
         )}
 
@@ -222,6 +223,7 @@ const StreamDetails = ({ id, network }: StreamDetailsProps) => {
             setWithdrawnAmount={setWithdrawnAmount}
             decimalToken={data.token.decimals}
             operationType={operationType}
+            networkPassphrase={networkPassphrase}
           />
         )}
       </div>

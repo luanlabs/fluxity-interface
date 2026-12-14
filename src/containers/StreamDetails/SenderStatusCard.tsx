@@ -1,8 +1,6 @@
-import { useBlux, useNetwork, useWriteContract } from '@bluxcc/react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import BN from 'src/utils/BN';
-import timeout from 'src/utils/timeout';
 import toast from 'src/components/CToast';
 import CButton from 'src/components/CButton';
 import formatUnits from 'src/utils/formatUnits';
@@ -12,7 +10,7 @@ import explorersLink from 'src/constants/explorersLink';
 import CSummaryField from 'src/components/CSummaryField';
 import CModalSuccess from 'src/components/CModalSuccess';
 import CProcessModal from 'src/components/CProcessModal';
-import informCancelAPI from 'src/features/informCancelAPI';
+import useTrackedContract from 'src/hooks/useTrackedContract';
 import SingleButtonModal from 'src/components/SingleButtonModal';
 import capitalizeFirstLetter from 'src/utils/capitalizeFirstLetter';
 import calculateStreamAmounts from 'src/utils/calculateStreamAmount';
@@ -38,6 +36,7 @@ interface SenderStatusCardProps {
   isOpenCancelModal: boolean;
   operationType: OperationType;
   isVesting: boolean;
+  networkPassphrase: string;
 }
 
 const SenderStatusCard = ({
@@ -58,64 +57,68 @@ const SenderStatusCard = ({
   isOpenCancelModal,
   operationType,
   isVesting,
+  networkPassphrase,
 }: SenderStatusCardProps) => {
-  const { user } = useBlux();
-  const networkPassphrase = useNetwork();
-  const { mutateAsync: writeContract, isPending } = useWriteContract<readonly [bigint, bigint]>();
-  const address = user?.address ?? '';
+  const { writeContract, isWriting, pendingTransaction } = useTrackedContract(networkPassphrase);
 
   const [isApprovalOpen, setIsApprovalOpen] = useState(false);
-  const [isCancelStreamConfirmOpen, setIsCancelStreamConfirmOpen] = useState(false);
-  const [isReclamationModalOpen, setIsReclamationModalOpen] = useState(false);
-  const [txHash, setTxHash] = useState('');
+  const [confirmation, setConfirmation] = useState<{
+    hash: string;
+    hasAmounts: boolean;
+    synced: boolean;
+  }>();
 
-  const currentNetwork = passPhraseToNetworkDetail(networkPassphrase);
+  const { contract: contractAddress } = passPhraseToNetworkDetail(networkPassphrase);
+  const isPending = isWriting || Boolean(pendingTransaction('cancel_lockup', id));
+
+  const handleCancelClick = useCallback(async () => {
+    if (!isCancelable || isStreamCancelled || isPending) return;
+    setIsApprovalOpen(true);
+    try {
+      const result = await writeContract({
+        contractAddress,
+        fn: 'cancel_lockup',
+        args: [BigInt(id)],
+        lockupId: id,
+      });
+      if (result?.status === 'failed') toast('error', 'Cancellation failed on Stellar.');
+      if (result?.status === 'expired') toast('error', 'Cancellation expired before confirmation.');
+      if (result?.status !== 'confirmed') return;
+
+      const amounts = result.returnValue;
+      const hasAmounts =
+        Array.isArray(amounts) && typeof amounts[0] === 'bigint' && typeof amounts[1] === 'bigint';
+      if (hasAmounts) {
+        setCancelAmount({ senderAmount: amounts[0], receiverAmount: amounts[1] });
+      }
+      setConfirmation({ hash: result.hash, hasAmounts, synced: result.synced });
+    } catch (error) {
+      toast(
+        'error',
+        error instanceof Error ? error.message : 'Could not prepare or sign the cancellation.',
+      );
+    } finally {
+      setIsApprovalOpen(false);
+    }
+  }, [
+    contractAddress,
+    id,
+    isCancelable,
+    isPending,
+    isStreamCancelled,
+    setCancelAmount,
+    writeContract,
+  ]);
 
   useEffect(() => {
     if (isOpenCancelModal) {
-      setIsApprovalOpen(true);
+      setIsOpenCancelModal(false);
+      void handleCancelClick();
     }
-  }, [isOpenCancelModal]);
-
-  useEffect(() => {
-    setIsOpenCancelModal(false);
-  }, [isApprovalOpen, setIsOpenCancelModal]);
-
-  const handleCancelClick = async () => {
-    try {
-      const transaction = await writeContract({
-        call: {
-          address: currentNetwork.contract,
-          fn: 'cancel_lockup',
-          args: [id],
-        },
-        options: { network: networkPassphrase },
-      });
-      const cancelResult = await transaction.returnValue();
-
-      if (cancelResult === null) {
-        throw new Error('The cancellation did not return refund amounts');
-      }
-
-      setTxHash(transaction.hash);
-
-      await timeout(100);
-
-      setIsCancelStreamConfirmOpen(true);
-      setCancelAmount({
-        senderAmount: BigInt(cancelResult[0]),
-        receiverAmount: BigInt(cancelResult[1]),
-      });
-      informCancelAPI(id, currentNetwork.network);
-    } catch (e) {
-      toast('error', 'Failed to sign the transaction');
-
-      return;
-    }
-  };
+  }, [handleCancelClick, isOpenCancelModal, setIsOpenCancelModal]);
 
   const handleModalButton = () => {
-    setIsCancelStreamConfirmOpen(false);
+    setConfirmation(undefined);
   };
 
   const senderAmount = humanizeAmount(
@@ -188,28 +191,29 @@ const SenderStatusCard = ({
         <CProcessModal
           isOpen={isApprovalOpen}
           setIsOpen={setIsApprovalOpen}
-          title={`Waiting for ${operationType} cancellation approval`}
+          title={`Waiting for ${operationType} cancellation confirmation`}
         />
 
-        <CProcessModal
-          isOpen={isReclamationModalOpen}
-          setIsOpen={setIsReclamationModalOpen}
-          title="Waiting for amount reclamation completion"
-        />
-
-        <CModalSuccess
-          tooltipTitle="Cancel"
-          tooltipDetails={`This is the amount refunded to your wallet after ${operationType} cancellation`}
-          successLogoColor="green"
-          title={`${capitalizeFirstLetter(operationType)} cancellation successful`}
-          token={token.symbol}
-          amountTitle="Amount"
-          amount={humanizeAmount(cancelledAmount).toString()}
-          explorerLink={explorersLink(networkPassphrase).toLowerCase() + '/transactions/' + txHash}
-          isOpen={isCancelStreamConfirmOpen}
-          setIsOpen={setIsCancelStreamConfirmOpen}
-          ButtonPart={ModalButton}
-        />
+        {confirmation && (
+          <CModalSuccess
+            tooltipTitle="Cancel"
+            tooltipDetails={`This is the amount refunded to your wallet after ${operationType} cancellation`}
+            successLogoColor="green"
+            title={`${capitalizeFirstLetter(operationType)} cancellation confirmed on Stellar`}
+            message={
+              confirmation.synced ? undefined : 'Fluxity is still syncing this cancellation.'
+            }
+            token={token.symbol}
+            amountTitle="Amount"
+            amount={
+              confirmation.hasAmounts ? humanizeAmount(cancelledAmount).toString() : undefined
+            }
+            explorerLink={`${explorersLink(networkPassphrase)}/transactions/${confirmation.hash}`}
+            isOpen
+            setIsOpen={handleModalButton}
+            ButtonPart={ModalButton}
+          />
+        )}
       </CPageCard>
     </div>
   );

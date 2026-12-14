@@ -31,15 +31,15 @@ const toXdrValue = (params: FormValues, address: string, opertaionType: Operatio
 
   return {
     amount: amount,
-    cancellable_date: cancellableDate,
-    cliff_date: cliffDate,
-    end_date: endDate,
+    cancellable_date: BigInt(cancellableDate),
+    cliff_date: BigInt(cliffDate),
+    end_date: BigInt(endDate),
     is_vesting: isVesting,
     rate: rateToNumber(params.rate.rate.value),
-    receiver: params.address,
+    receiver: params.address.toUpperCase(),
     sender: address,
     spender: address,
-    start_date: startDate,
+    start_date: BigInt(startDate),
     token: params.token.value.address,
   };
 };
