@@ -32,7 +32,7 @@ const informCreateLockupAPI = async (id: string, network: string, retry = false)
     if (response.status === 204) return;
     if (response.ok && response.status !== 202) {
       const data = await response.json();
-      if (data?.status !== 'error') return;
+      if (data?.status === 'success') return;
     }
   } catch {
     // The API may have stored the lockup before the response was lost.

@@ -5,6 +5,7 @@ import { useBlux, useSwitchNetwork } from '@bluxcc/react';
 import BN from 'src/utils/BN';
 
 import { CancelAmounts } from 'src/models';
+import { usePendingTransactions } from 'src/hooks/useTrackedContract';
 import formatUnits from 'src/utils/formatUnits';
 import CPageCard from 'src/components/CPageCard';
 import useGetStreamById from 'src/utils/getStreamById';
@@ -42,7 +43,15 @@ const StreamDetails = ({ id, network }: StreamDetailsProps) => {
   }, [isReady, networkPassphrase, switchNetwork]);
 
   const address = user?.address ?? '';
-  const { loading, data, error } = useGetStreamById(id, network);
+  const details = useGetStreamById(id, network);
+  const data = details.status === 'found' ? details.data : null;
+  const confirmedCreation = usePendingTransactions().some(
+    (transaction) =>
+      transaction.fn === 'create_lockup' &&
+      transaction.confirmed &&
+      transaction.networkPassphrase === networkPassphrase &&
+      transaction.lockupId === id,
+  );
 
   const [cancelAmounts, setCancelAmounts] = useState<CancelAmounts>({
     senderAmount: BigInt(0),
@@ -99,12 +108,12 @@ const StreamDetails = ({ id, network }: StreamDetailsProps) => {
     return () => clearInterval(intervalId);
   }, [data, isStreamCancelled]);
 
-  if (loading) {
-    return <Loading />;
+  if (details.status === 'missing' && !confirmedCreation) {
+    return redirect(`/not-found`);
   }
 
-  if (error || !data) {
-    return redirect(`/not-found`);
+  if (!data) {
+    return <Loading id={id} checking={details.status === 'loading'} />;
   }
 
   const cancellable = isStreamCancellable(data.end_date, data.cancellable_date);
@@ -190,6 +199,14 @@ const StreamDetails = ({ id, network }: StreamDetailsProps) => {
       </CPageCard>
 
       <div className="w-full sm:pb-[100px]">
+        {details.status === 'found' && details.source === 'stellar' && (
+          <p
+            className="mb-3 rounded-lg bg-alabaster px-4 py-3 text-sm text-midnightBlue"
+            role="status"
+          >
+            Showing details from Stellar while Fluxity syncs this lockup.
+          </p>
+        )}
         {data && <SummaryFields isCancellable={cancellable} data={data} />}
 
         {isSender && (

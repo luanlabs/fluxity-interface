@@ -4,6 +4,7 @@ const { dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const {
   Account,
+  Address,
   Keypair,
   Networks,
   SorobanDataBuilder,
@@ -11,6 +12,7 @@ const {
   TransactionBuilder,
   contract,
   rpc,
+  scValToNative,
   xdr,
 } = require('@stellar/stellar-sdk');
 const ts = require('typescript');
@@ -115,6 +117,11 @@ test('tracks the hash before broadcast and saves the full lockup ID after a late
   let lastBroadcast;
   let lookupCount = 0;
   let saved = false;
+  let confirmedBeforeSave;
+  window.addEventListener(tracker.TRANSACTIONS_CHANGED, () => {
+    const [pending] = tracker.getPendingTransactions();
+    if (pending?.confirmed && !saved) confirmedBeforeSave = pending.lockupId;
+  });
 
   t.mock.method(rpc.Server.prototype, 'sendTransaction', async (transaction) => {
     const [pending] = tracker.getPendingTransactions();
@@ -147,6 +154,7 @@ test('tracks the hash before broadcast and saves the full lockup ID after a late
   assert.deepEqual(lookupDelays, [10_000, 14_000]);
   assert.equal(write.signTransaction.mock.callCount(), 1);
   assert.equal(saved, true);
+  assert.equal(confirmedBeforeSave, lockupId);
   assert.deepEqual(tracker.getPendingTransactions(), []);
 });
 
@@ -284,4 +292,94 @@ test('does not broadcast when the browser cannot save the transaction hash', asy
     /Enable browser storage/,
   );
   assert.equal(send.mock.callCount(), 0);
+});
+
+function loadLockupDetails(t) {
+  const previous = process.env.NEXT_PUBLIC_MAINNET_CONTRACT;
+  process.env.NEXT_PUBLIC_MAINNET_CONTRACT = contractAddress;
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_MAINNET_CONTRACT;
+    else process.env.NEXT_PUBLIC_MAINNET_CONTRACT = previous;
+  });
+  return loadSource('src/features/getLockupDetails.ts').getLockupDetails;
+}
+
+test('loads a confirmed lockup directly from Stellar until the API indexes it', async (t) => {
+  const getLockupDetails = loadLockupDetails(t);
+  const address = Address.fromString(account.publicKey()).toScVal();
+  const lockup = xdr.ScVal.scvMap(
+    Object.entries({
+      amount: xdr.ScVal.scvU64(BigInt(lockupId)),
+      withdrawn: xdr.ScVal.scvU64(0n),
+      start_date: xdr.ScVal.scvU64(1_700_000_000n),
+      cliff_date: xdr.ScVal.scvU64(1_700_000_000n),
+      end_date: xdr.ScVal.scvU64(2_000_000_000n),
+      cancellable_date: xdr.ScVal.scvU64(1_700_000_000n),
+      is_cancelled: xdr.ScVal.scvBool(false),
+      is_vesting: xdr.ScVal.scvBool(false),
+      rate: xdr.ScVal.scvU32(1),
+      sender: address,
+      receiver: address,
+      token: Address.fromString(contractAddress).toScVal(),
+    }).map(([key, val]) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(key), val })),
+  );
+  let indexed;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.match(url, new RegExp(`/mainnet/lockup/${lockupId}$`));
+    return indexed
+      ? Response.json({ status: 'success', result: indexed })
+      : new Response(null, { status: 404 });
+  });
+  const calls = t.mock.method(rpc.Server.prototype, 'simulateTransaction', async (transaction) => {
+    assert.equal(transaction.networkPassphrase, Networks.PUBLIC);
+    const invocation = transaction.operations[0].func.value;
+    switch (invocation.functionName.toString()) {
+      case 'get_lockup':
+        assert.equal(scValToNative(invocation.args[0]), BigInt(lockupId));
+        return { transactionData: {}, result: { retval: lockup } };
+      case 'decimals':
+        return { transactionData: {}, result: { retval: xdr.ScVal.scvU32(7) } };
+      case 'name':
+        return { transactionData: {}, result: { retval: xdr.ScVal.scvString('USD Coin') } };
+      case 'symbol':
+        return { transactionData: {}, result: { retval: xdr.ScVal.scvString('USDC') } };
+      default:
+        assert.fail('Unexpected simulation');
+    }
+  });
+
+  const detail = await getLockupDetails(lockupId, 'mainnet');
+  assert.equal(detail.status, 'found');
+  assert.equal(detail.source, 'stellar');
+  assert.equal(detail.data.id, lockupId);
+  assert.equal(detail.data.amount, lockupId);
+  assert.equal(detail.data.token.symbol, 'USDC');
+  assert.equal(detail.data.token.decimals, 7);
+  assert.equal(calls.mock.callCount(), 4);
+
+  await getLockupDetails(lockupId, 'mainnet', detail.data.token);
+  assert.equal(calls.mock.callCount(), 5);
+  indexed = detail.data;
+  assert.equal((await getLockupDetails(lockupId, 'mainnet')).source, 'fluxity');
+  assert.equal(calls.mock.callCount(), 5);
+});
+
+test('keeps the lockup route available when the API is missing the record and Stellar is unreachable', async (t) => {
+  const getLockupDetails = loadLockupDetails(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+  t.mock.method(rpc.Server.prototype, 'simulateTransaction', async () => {
+    throw new Error('RPC unavailable');
+  });
+
+  assert.deepEqual(await getLockupDetails('8', 'mainnet'), { status: 'unavailable' });
+});
+
+test('reports a missing record when both the API and contract say the lockup is absent', async (t) => {
+  const getLockupDetails = loadLockupDetails(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }));
+  t.mock.method(rpc.Server.prototype, 'simulateTransaction', async () => ({
+    error: 'HostError: Error(Contract, #24)\n',
+  }));
+
+  assert.deepEqual(await getLockupDetails('9', 'mainnet'), { status: 'missing' });
 });

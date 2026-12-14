@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { UseFormReturn } from 'react-hook-form';
 import { readContracts, useBlux, useNetwork } from '@bluxcc/react';
 
 import toast from 'src/components/CToast';
 import CModalSuccess from 'src/components/CModalSuccess';
 import CProcessModal from 'src/components/CProcessModal';
-import DoubleButtonModal from 'src/components/DoubleButtonModal';
 import SingleButtonModal from 'src/components/SingleButtonModal';
-import explorersLink from 'src/constants/explorersLink';
 import { FormValues } from 'src/containers/CreateLockup';
+import {
+  TRANSACTIONS_CHANGED,
+  findPendingTransaction,
+  getPendingTransactions,
+} from 'src/features/trackedContractTransactions';
 import useTrackedContract from 'src/hooks/useTrackedContract';
 import { OperationType } from 'src/models';
 import { calculateTotalAmount } from 'src/utils/calculateTotalAmount';
@@ -34,26 +38,61 @@ const ConfirmTransaction = ({
   operationType,
 }: ConfirmTransactions) => {
   const { user } = useBlux();
+  const router = useRouter();
   const networkPassphrase = useNetwork();
   const { writeContract, isWriting, pendingTransaction } = useTrackedContract(networkPassphrase);
   const address = user?.address ?? '';
-  const { contract: contractAddress } = passPhraseToNetworkDetail(networkPassphrase);
+  const { contract: contractAddress, network } = passPhraseToNetworkDetail(networkPassphrase);
   const variant = capitalizeFirstLetter(operationType);
   const pendingCreation = pendingTransaction('create_lockup');
   const isPending = Boolean(pendingCreation || pendingTransaction('approve'));
   const preparing = useRef(false);
+  const mounted = useRef(false);
+  const redirectedHash = useRef<string>();
   const [progress, setProgress] = useState('');
   const [confirmation, setConfirmation] = useState<{
     values: FormValues;
     address: string;
     networkPassphrase: string;
   }>();
-  const [streamDetails, setStreamDetails] = useState<{
-    hash: string;
-    id?: string;
-    synced: boolean;
-    networkPassphrase: string;
-  }>();
+  const openLockup = useCallback(
+    (hash: string, id: string) => {
+      if (!mounted.current || redirectedHash.current === hash) return;
+      const key = `fluxity:opened-lockup:${network}:${address}`;
+      try {
+        if (window.sessionStorage.getItem(key) === hash) return;
+        window.sessionStorage.setItem(key, hash);
+      } catch {
+        // The in-memory guard still protects this page from duplicate redirects.
+      }
+      redirectedHash.current = hash;
+      router.replace(`/${network}/lockup/${id}`);
+    },
+    [address, network, router],
+  );
+
+  useEffect(() => {
+    mounted.current = true;
+    const openConfirmedCreation = () => {
+      const transaction = findPendingTransaction(getPendingTransactions(), {
+        account: address,
+        networkPassphrase,
+        fn: 'create_lockup',
+      });
+      if (transaction?.confirmed && transaction.lockupId) {
+        openLockup(transaction.hash, transaction.lockupId);
+      }
+    };
+
+    window.addEventListener(TRANSACTIONS_CHANGED, openConfirmedCreation);
+    window.addEventListener('storage', openConfirmedCreation);
+    openConfirmedCreation();
+    return () => {
+      mounted.current = false;
+      window.removeEventListener(TRANSACTIONS_CHANGED, openConfirmedCreation);
+      window.removeEventListener('storage', openConfirmedCreation);
+    };
+  }, [address, networkPassphrase, openLockup]);
 
   const checkAllowance = useCallback(async () => {
     if (preparing.current || isWriting || isPending) return;
@@ -131,12 +170,7 @@ const ConfirmTransaction = ({
 
       if (result?.status === 'confirmed') {
         resetFields();
-        setStreamDetails({
-          hash: result.hash,
-          id: result.lockupId,
-          synced: result.synced,
-          networkPassphrase,
-        });
+        if (result.lockupId) openLockup(result.hash, result.lockupId);
       }
       if (result?.status === 'pending') resetFields();
       if (result?.status === 'failed') toast('error', `${variant} creation failed on Stellar.`);
@@ -155,10 +189,6 @@ const ConfirmTransaction = ({
     }
   };
 
-  const closeSuccess = () => setStreamDetails(undefined);
-  const resultNetwork =
-    streamDetails && passPhraseToNetworkDetail(streamDetails.networkPassphrase).network;
-
   return (
     <>
       <CProcessModal
@@ -166,32 +196,6 @@ const ConfirmTransaction = ({
         isOpen={Boolean(progress)}
         setIsOpen={() => setProgress('')}
       />
-      {streamDetails && resultNetwork && (
-        <CModalSuccess
-          successLogoColor="green"
-          title="Transaction confirmed on Stellar"
-          message={
-            streamDetails.synced
-              ? undefined
-              : 'Fluxity is still syncing this lockup. You can track its progress in the app.'
-          }
-          explorerLink={`${explorersLink(streamDetails.networkPassphrase)}/transactions/${streamDetails.hash}`}
-          isOpen
-          setIsOpen={closeSuccess}
-          ButtonPart={
-            streamDetails.id && streamDetails.synced ? (
-              <DoubleButtonModal
-                buttonText={`View ${variant} Details`}
-                closeOnClick={closeSuccess}
-                id={streamDetails.id}
-                network={resultNetwork}
-              />
-            ) : (
-              <SingleButtonModal buttonText="Close" buttonVariant="form" onClick={closeSuccess} />
-            )
-          }
-        />
-      )}
       {confirmation && (
         <CModalSuccess
           successLogoColor="black"
